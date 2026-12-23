@@ -768,7 +768,15 @@ func (g *generator) generateAccounts(ctx *generatorContext, accMarker []byte) er
 // being restarted.
 func (g *generator) generate(ctx *generatorContext) {
 	g.stats.log("Resuming snapshot generation", ctx.root, g.progress)
-	defer ctx.close()
+	// The caller of stop may close the database as soon as it receives
+	// the acknowledgement. Release both snapshot iterators first.
+	var abort chan struct{}
+	defer func() {
+		ctx.close()
+		if abort != nil {
+			close(abort)
+		}
+	}()
 
 	// Persist the initial marker and state snapshot root if progress is none
 	if len(g.progress) == 0 {
@@ -787,10 +795,7 @@ func (g *generator) generate(ctx *generatorContext) {
 	// For the account or storage slot at the interruption, they will be
 	// processed twice by the generator(they are already processed in the
 	// last run) but it's fine.
-	var (
-		accMarker, _ = splitMarker(g.progress)
-		abort        chan struct{}
-	)
+	accMarker, _ := splitMarker(g.progress)
 	if err := g.generateAccounts(ctx, accMarker); err != nil {
 		// Extract the received interruption signal if exists
 		var aerr *abortErr
@@ -801,7 +806,6 @@ func (g *generator) generate(ctx *generatorContext) {
 		if abort == nil {
 			abort = <-g.abort
 		}
-		close(abort)
 		return
 	}
 	// Snapshot fully generated, set the marker to nil.
@@ -811,7 +815,6 @@ func (g *generator) generate(ctx *generatorContext) {
 	if err := ctx.batch.Write(); err != nil {
 		log.Error("Failed to flush batch", "err", err)
 		abort = <-g.abort
-		close(abort)
 		return
 	}
 	ctx.batch.Reset()
@@ -827,7 +830,6 @@ func (g *generator) generate(ctx *generatorContext) {
 
 	// Someone will be looking for us, wait it out
 	abort = <-g.abort
-	close(abort)
 }
 
 // increaseKey increase the input key by one bit. Return nil if the entire
